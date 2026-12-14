@@ -27,6 +27,11 @@ class SupplierPolicy
         return $user->is_active && $user->isAdmin();
     }
 
+    public function delete(User $user, Supplier $supplier): bool
+    {
+        return $user->is_active && $user->isAdmin();
+    }
+
     public function toggleActive(User $user, Supplier $supplier): bool
     {
         return $user->is_active && $user->isAdmin();

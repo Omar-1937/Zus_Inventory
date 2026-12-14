@@ -6,10 +6,6 @@ use App\Enums\PurchaseOrderStatus;
 use App\Models\PurchaseOrder;
 use App\Models\User;
 
-/**
- * Role permissions for purchase orders. Whether a status change is valid at
- * all (e.g. PENDING -> RECEIVED) is enforced separately by the service.
- */
 class PurchaseOrderPolicy
 {
     public function viewAny(User $user): bool
@@ -27,6 +23,26 @@ class PurchaseOrderPolicy
         return $user->is_active;
     }
 
+    public function update(User $user, PurchaseOrder $purchaseOrder): bool
+    {
+        if (! $user->is_active || $purchaseOrder->status !== PurchaseOrderStatus::Pending) {
+            return false;
+        }
+
+        return $user->isAdmin()
+            || $purchaseOrder->created_by === $user->user_id;
+    }
+
+    public function delete(User $user, PurchaseOrder $purchaseOrder): bool
+    {
+        if (! $user->is_active || $purchaseOrder->status !== PurchaseOrderStatus::Pending) {
+            return false;
+        }
+
+        return $user->isAdmin()
+            || $purchaseOrder->created_by === $user->user_id;
+    }
+
     public function approve(User $user, PurchaseOrder $purchaseOrder): bool
     {
         return $user->is_active && $user->isAdmin();
@@ -42,10 +58,6 @@ class PurchaseOrderPolicy
         return $user->is_active;
     }
 
-    /**
-     * Admins may cancel any open order; staff may cancel their own order
-     * while it is still awaiting approval.
-     */
     public function cancel(User $user, PurchaseOrder $purchaseOrder): bool
     {
         if (! $user->is_active) {

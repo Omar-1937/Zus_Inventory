@@ -21,10 +21,6 @@ class SupplierTable extends Component
     #[Url(except: '')]
     public string $search = '';
 
-    /** active | inactive | all */
-    #[Url(except: 'active')]
-    public string $status = 'active';
-
     public function mount(): void
     {
         $this->authorize('viewAny', Supplier::class);
@@ -33,7 +29,13 @@ class SupplierTable extends Component
 
     protected function sortableFields(): array
     {
-        return ['supplier_id', 'supplier_name', 'contact_person', 'supplier_items_count', 'purchase_orders_count'];
+        return [
+            'supplier_id',
+            'supplier_name',
+            'contact_person',
+            'supplier_items_count',
+            'purchase_orders_count'
+        ];
     }
 
     public function updated(string $property): void
@@ -41,16 +43,21 @@ class SupplierTable extends Component
         $this->resetPage();
     }
 
-    public function toggleActive(int $supplierId, SupplierService $service): void
+    public function delete(int $supplierId, SupplierService $service): void
     {
         $supplier = Supplier::query()->findOrFail($supplierId);
-        $this->authorize('toggleActive', $supplier);
 
-        $service->setActive($supplier, ! $supplier->is_active, auth()->user());
+        $this->authorize('delete', $supplier);
 
-        $this->toast($supplier->is_active
-            ? "{$supplier->supplier_name} has been reactivated."
-            : "{$supplier->supplier_name} has been deactivated. Purchase history is preserved.");
+        $name = $supplier->supplier_name;
+
+        $service->delete($supplier, auth()->user());
+
+        $this->toast(
+            "{$name} has been deleted. Existing purchase and inventory history is preserved."
+        );
+
+        $this->resetPage();
     }
 
     public function render(): View
@@ -60,10 +67,9 @@ class SupplierTable extends Component
                 'supplierItems' => fn (Builder $query) => $query->where('is_active', true),
                 'purchaseOrders',
             ])
-            ->when($this->status === 'active', fn (Builder $query) => $query->where('is_active', true))
-            ->when($this->status === 'inactive', fn (Builder $query) => $query->where('is_active', false))
             ->when($this->search !== '', function (Builder $query): void {
                 $search = trim($this->search);
+
                 $query->where(function (Builder $query) use ($search): void {
                     $query->where('supplier_name', 'like', "%{$search}%")
                         ->orWhere('contact_person', 'like', "%{$search}%")
@@ -71,10 +77,15 @@ class SupplierTable extends Component
                         ->orWhere('phone', 'like', "%{$search}%");
                 });
             })
-            ->orderBy($this->resolvedSortField('supplier_name'), $this->resolvedSortDirection())
+            ->orderBy(
+                $this->resolvedSortField('supplier_name'),
+                $this->resolvedSortDirection()
+            )
             ->orderBy('supplier_id')
             ->paginate(10);
 
-        return view('suppliers::livewire.supplier-table', ['suppliers' => $suppliers]);
+        return view('suppliers::livewire.supplier-table', [
+            'suppliers' => $suppliers
+        ]);
     }
 }

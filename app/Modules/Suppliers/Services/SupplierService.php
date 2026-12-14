@@ -45,7 +45,7 @@ class SupplierService
     }
 
     /**
-     * Suppliers are deactivated, never deleted, so purchase history is preserved.
+     * Deactivate a supplier without removing its record.
      */
     public function setActive(Supplier $supplier, bool $active, User $user): Supplier
     {
@@ -74,4 +74,21 @@ class SupplierService
             'address' => $clean($data['address'] ?? null),
         ];
     }
+    public function delete(Supplier $supplier, User $user): void
+    {
+        DB::transaction(function () use ($supplier, $user): void {
+
+            $this->audit->log('DELETE', $supplier, details: [
+                'supplier_name' => $supplier->supplier_name,
+                'contact_person' => $supplier->contact_person,
+                'phone' => $supplier->phone,
+                'email' => $supplier->email,
+                'address' => $supplier->address,
+                'purchase_orders_count' => $supplier->purchaseOrders()->count(),
+            ], user: $user);
+
+            $supplier->delete();
+        });
+    }
+
 }

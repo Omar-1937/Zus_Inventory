@@ -35,11 +35,35 @@ class PurchaseOrderController extends Controller
         ]);
     }
 
+    public function edit(PurchaseOrder $purchaseOrder): View|RedirectResponse
+    {
+        Gate::authorize('update', $purchaseOrder);
+
+        if ($purchaseOrder->status !== PurchaseOrderStatus::Pending) {
+            return redirect()->route('purchase-orders.show', $purchaseOrder)
+                ->with('toast', [
+                    'type' => 'warning',
+                    'message' => 'Only PENDING purchase orders can be edited.',
+                ]);
+        }
+
+        return view('purchase-orders::edit', [
+            'order' => $purchaseOrder,
+        ]);
+    }
+
     public function show(PurchaseOrder $purchaseOrder): View
     {
         Gate::authorize('view', $purchaseOrder);
 
-        $purchaseOrder->load(['supplier', 'creator', 'approver', 'receiver', 'items.supplierItem.item', 'items.batches']);
+        $purchaseOrder->load([
+            'supplier',
+            'creator',
+            'approver',
+            'receiver',
+            'items.supplierItem.item',
+            'items.batches',
+        ]);
 
         return view('purchase-orders::show', [
             'order' => $purchaseOrder,
@@ -53,22 +77,57 @@ class PurchaseOrderController extends Controller
         ]);
     }
 
+    public function destroy(Request $request, PurchaseOrder $purchaseOrder): RedirectResponse
+    {
+        Gate::authorize('delete', $purchaseOrder);
+
+        try {
+            $reference = $purchaseOrder->reference();
+
+            $this->orders->deletePending(
+                $purchaseOrder,
+                $request->user(),
+            );
+        } catch (BusinessRuleException $exception) {
+            return redirect()->route('purchase-orders.show', $purchaseOrder)
+                ->with('toast', [
+                    'type' => 'error',
+                    'message' => $exception->getMessage(),
+                ]);
+        }
+
+        return redirect()->route('purchase-orders.index')
+            ->with('toast', [
+                'type' => 'success',
+                'message' => "{$reference} deleted successfully.",
+            ]);
+    }
+
     public function approveForm(PurchaseOrder $purchaseOrder): View|RedirectResponse
     {
         Gate::authorize('approve', $purchaseOrder);
 
         if ($purchaseOrder->status !== PurchaseOrderStatus::Pending) {
             return redirect()->route('purchase-orders.show', $purchaseOrder)
-                ->with('toast', ['type' => 'warning', 'message' => "{$purchaseOrder->reference()} is {$purchaseOrder->status->value}; only PENDING orders can be approved."]);
+                ->with('toast', [
+                    'type' => 'warning',
+                    'message' => "{$purchaseOrder->reference()} is {$purchaseOrder->status->value}; only PENDING orders can be approved.",
+                ]);
         }
 
-        $purchaseOrder->load(['supplier', 'creator', 'items.supplierItem.item']);
+        $purchaseOrder->load([
+            'supplier',
+            'creator',
+            'items.supplierItem.item',
+        ]);
 
         return view('purchase-orders::approve', ['order' => $purchaseOrder]);
     }
 
-    public function approve(PurchaseOrderStatusRequest $request, PurchaseOrder $purchaseOrder): RedirectResponse
-    {
+    public function approve(
+        PurchaseOrderStatusRequest $request,
+        PurchaseOrder $purchaseOrder
+    ): RedirectResponse {
         return $this->runTransition(
             fn () => $this->orders->approve($purchaseOrder, $request->user()),
             $purchaseOrder,
@@ -76,8 +135,10 @@ class PurchaseOrderController extends Controller
         );
     }
 
-    public function markOrdered(PurchaseOrderStatusRequest $request, PurchaseOrder $purchaseOrder): RedirectResponse
-    {
+    public function markOrdered(
+        PurchaseOrderStatusRequest $request,
+        PurchaseOrder $purchaseOrder
+    ): RedirectResponse {
         return $this->runTransition(
             fn () => $this->orders->markOrdered($purchaseOrder, $request->user()),
             $purchaseOrder,
@@ -85,10 +146,16 @@ class PurchaseOrderController extends Controller
         );
     }
 
-    public function cancel(PurchaseOrderStatusRequest $request, PurchaseOrder $purchaseOrder): RedirectResponse
-    {
+    public function cancel(
+        PurchaseOrderStatusRequest $request,
+        PurchaseOrder $purchaseOrder
+    ): RedirectResponse {
         return $this->runTransition(
-            fn () => $this->orders->cancel($purchaseOrder, $request->user(), $request->validated('reason')),
+            fn () => $this->orders->cancel(
+                $purchaseOrder,
+                $request->user(),
+                $request->validated('reason')
+            ),
             $purchaseOrder,
             "{$purchaseOrder->reference()} has been cancelled.",
         );
@@ -100,24 +167,36 @@ class PurchaseOrderController extends Controller
 
         if ($purchaseOrder->status !== PurchaseOrderStatus::Ordered) {
             return redirect()->route('purchase-orders.show', $purchaseOrder)
-                ->with('toast', ['type' => 'warning', 'message' => $purchaseOrder->status === PurchaseOrderStatus::Received
-                    ? "{$purchaseOrder->reference()} has already been received."
-                    : "Only ORDERED purchase orders can be received. {$purchaseOrder->reference()} is {$purchaseOrder->status->value}."]);
+                ->with('toast', [
+                    'type' => 'warning',
+                    'message' => $purchaseOrder->status === PurchaseOrderStatus::Received
+                        ? "{$purchaseOrder->reference()} has already been received."
+                        : "Only ORDERED purchase orders can be received. {$purchaseOrder->reference()} is {$purchaseOrder->status->value}.",
+                ]);
         }
 
         return view('purchase-orders::receive', ['order' => $purchaseOrder]);
     }
 
-    private function runTransition(callable $action, PurchaseOrder $purchaseOrder, string $successMessage): RedirectResponse
-    {
+    private function runTransition(
+        callable $action,
+        PurchaseOrder $purchaseOrder,
+        string $successMessage
+    ): RedirectResponse {
         try {
             $action();
         } catch (BusinessRuleException $exception) {
             return redirect()->route('purchase-orders.show', $purchaseOrder)
-                ->with('toast', ['type' => 'error', 'message' => $exception->getMessage()]);
+                ->with('toast', [
+                    'type' => 'error',
+                    'message' => $exception->getMessage(),
+                ]);
         }
 
         return redirect()->route('purchase-orders.show', $purchaseOrder)
-            ->with('toast', ['type' => 'success', 'message' => $successMessage]);
+            ->with('toast', [
+                'type' => 'success',
+                'message' => $successMessage,
+            ]);
     }
 }

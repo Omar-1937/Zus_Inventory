@@ -156,6 +156,178 @@ class PurchaseOrderService
         });
     }
 
+
+    /**
+     * Update a pending purchase order.
+     *
+     * @param array<int, array{supplier_item_id: int|string, quantity: string|int|float}> $lines
+     */
+    public function updatePending(
+        PurchaseOrder $purchaseOrder,
+        Supplier $supplier,
+        array $lines,
+        ?string $notes,
+        User $user
+    ): PurchaseOrder {
+        return DB::transaction(function () use ($purchaseOrder, $supplier, $lines, $notes, $user): PurchaseOrder {
+            $purchaseOrder = PurchaseOrder::query()
+                ->lockForUpdate()
+                ->findOrFail($purchaseOrder->purchase_order_id);
+
+            if ($purchaseOrder->status !== PurchaseOrderStatus::Pending) {
+                throw new BusinessRuleException('Only pending purchase orders can be edited.');
+            }
+
+            if ($purchaseOrder->batches()->exists()) {
+                throw new BusinessRuleException('A purchase order with inventory batches cannot be edited.');
+            }
+
+            $supplier = Supplier::query()
+                ->sharedLock()
+                ->findOrFail($supplier->supplier_id);
+
+            if (! $supplier->is_active) {
+                throw new BusinessRuleException("{$supplier->supplier_name} is inactive. Choose an active supplier.");
+            }
+
+            if ($lines === []) {
+                throw new BusinessRuleException('Add at least one item to the purchase order.');
+            }
+
+            $requestedIds = collect($lines)
+                ->map(fn (array $line): int => (int) $line['supplier_item_id']);
+
+            if ($requestedIds->duplicates()->isNotEmpty()) {
+                throw new BusinessRuleException('Each item can only appear once on a purchase order.');
+            }
+
+            $supplierItems = SupplierItem::query()
+                ->with('item')
+                ->where('supplier_id', $supplier->supplier_id)
+                ->whereIn('supplier_item_id', $requestedIds)
+                ->sharedLock()
+                ->get()
+                ->keyBy('supplier_item_id');
+
+            $purchaseOrder->load('supplier', 'items.supplierItem.item');
+
+            $before = [
+                'supplier' => $purchaseOrder->supplier?->supplier_name,
+                'total_amount' => $purchaseOrder->total_amount,
+                'notes' => $purchaseOrder->notes,
+                'items' => $purchaseOrder->items->map(fn (PurchaseOrderItem $item): array => [
+                    'item' => $item->supplierItem?->item?->item_name,
+                    'quantity' => $item->quantity_ordered,
+                    'unit_price' => $item->unit_price,
+                    'subtotal' => $item->subtotal,
+                ])->all(),
+            ];
+
+            $quotedLines = [];
+            $total = '0';
+
+            foreach ($lines as $line) {
+                $supplierItem = $supplierItems->get((int) $line['supplier_item_id']);
+
+                if ($supplierItem === null) {
+                    throw new BusinessRuleException("One of the selected items is not supplied by {$supplier->supplier_name}.");
+                }
+
+                if (! $supplierItem->is_active || ! $supplierItem->item->is_active) {
+                    throw new BusinessRuleException("{$supplierItem->item->item_name} is no longer available from {$supplier->supplier_name}.");
+                }
+
+                $quantity = Decimal::quantity($line['quantity']);
+
+                if (! Decimal::isPositive($quantity)) {
+                    throw new BusinessRuleException("Enter a quantity greater than zero for {$supplierItem->item->item_name}.");
+                }
+
+                $unitPrice = Decimal::money($supplierItem->unit_price);
+                $subtotal = $this->subtotal($quantity, $unitPrice);
+
+                $quotedLines[] = [
+                    'supplier_item_id' => $supplierItem->supplier_item_id,
+                    'quantity_ordered' => $quantity,
+                    'unit_price' => $unitPrice,
+                    'subtotal' => $subtotal,
+                ];
+
+                $total = Decimal::add($total, $subtotal);
+            }
+
+            $purchaseOrder->update([
+                'supplier_id' => $supplier->supplier_id,
+                'notes' => filled($notes) ? trim($notes) : null,
+                'total_amount' => Decimal::money($total),
+            ]);
+
+            // Pending orders have no received inventory batches.
+            // Replace their order lines with the newly validated lines.
+            $purchaseOrder->items()->delete();
+
+            foreach ($quotedLines as $line) {
+                PurchaseOrderItem::query()->create([
+                    'purchase_order_id' => $purchaseOrder->purchase_order_id,
+                    ...$line,
+                ]);
+            }
+
+            $this->audit->log('UPDATE', $purchaseOrder, details: [
+                'reference' => $purchaseOrder->reference(),
+                'before' => $before,
+                'after' => [
+                    'supplier' => $supplier->supplier_name,
+                    'total_amount' => $purchaseOrder->total_amount,
+                    'notes' => $purchaseOrder->notes,
+                    'items' => $quotedLines,
+                ],
+            ], user: $user);
+
+            return $purchaseOrder->fresh(['items.supplierItem.item', 'supplier']);
+        });
+    }
+
+
+    /**
+     * Delete a pending purchase order without affecting received inventory.
+     */
+    public function deletePending(PurchaseOrder $purchaseOrder, User $user): void
+    {
+        DB::transaction(function () use ($purchaseOrder, $user): void {
+            $purchaseOrder = PurchaseOrder::query()
+                ->lockForUpdate()
+                ->findOrFail($purchaseOrder->purchase_order_id);
+
+            if ($purchaseOrder->status !== PurchaseOrderStatus::Pending) {
+                throw new BusinessRuleException('Only pending purchase orders can be deleted.');
+            }
+
+            if ($purchaseOrder->batches()->exists()) {
+                throw new BusinessRuleException('A purchase order with inventory batches cannot be deleted.');
+            }
+
+            $purchaseOrder->load('supplier', 'items.supplierItem.item');
+
+            $details = [
+                'reference' => $purchaseOrder->reference(),
+                'supplier' => $purchaseOrder->supplier?->supplier_name,
+                'total_amount' => $purchaseOrder->total_amount,
+                'items' => $purchaseOrder->items->map(fn (PurchaseOrderItem $item): array => [
+                    'item' => $item->supplierItem?->item?->item_name,
+                    'quantity' => $item->quantity_ordered,
+                    'unit_price' => $item->unit_price,
+                    'subtotal' => $item->subtotal,
+                ])->all(),
+            ];
+
+            $this->audit->log('DELETE', $purchaseOrder, details: $details, user: $user);
+
+            $purchaseOrder->items()->delete();
+            $purchaseOrder->delete();
+        });
+    }
+
     public function approve(PurchaseOrder $purchaseOrder, User $user): PurchaseOrder
     {
         return $this->transition($purchaseOrder, PurchaseOrderStatus::Approved, $user);
